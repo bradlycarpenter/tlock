@@ -38,28 +38,37 @@ func version() string {
 	return "(devel)"
 }
 
-func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, usage, config.Path())
-		os.Exit(2)
-	}
+func mustLoad() *config.Config {
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tlock:", err)
 		os.Exit(2)
 	}
+	return cfg
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintf(os.Stderr, usage, config.Path())
+		os.Exit(2)
+	}
 	sub, args := os.Args[1], os.Args[2:]
 	switch sub {
 	case "run":
-		os.Exit(cmdRun(cfg, args))
+		os.Exit(cmdRun(mustLoad(), args))
 	case "status":
-		os.Exit(cmdStatus(cfg, args))
+		os.Exit(cmdStatus(mustLoad(), args))
 	case "watch":
-		os.Exit(cmdWatch(cfg))
+		os.Exit(cmdWatch(mustLoad()))
 	case "hook":
 		fs := flag.NewFlagSet("hook", flag.ExitOnError)
 		deny := fs.Bool("deny", false, "block and instruct instead of rewriting")
 		_ = fs.Parse(args)
+		cfg, err := config.Load()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "tlock: config error, not queueing this command: %v\n", err)
+			os.Exit(0)
+		}
 		os.Exit(hook.Run(cfg, os.Stdin, os.Stdout, os.Stderr, *deny))
 	case "config":
 		fmt.Printf("# %s\n%s", config.Path(), config.Example)
@@ -177,7 +186,7 @@ func render(cfg *config.Config, es []statusEntry) string {
 }
 
 func cmdWatch(cfg *config.Config) int {
-	_ = os.MkdirAll(queue.Dir(), 0o700)
+	_, _ = queue.EnsureDir()
 	w, err := fsnotify.NewWatcher()
 	if err == nil {
 		defer w.Close()

@@ -7,6 +7,7 @@ import (
 )
 
 func TestMatch(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	c, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +51,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestMatchDeep(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	c, err := Load()
 	if err != nil {
 		t.Fatal(err)

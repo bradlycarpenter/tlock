@@ -14,6 +14,7 @@ func setup(t *testing.T) *config.Config {
 
 	t.Setenv(heldEnv, "")
 	t.Setenv("TLOCK_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -36,8 +37,8 @@ func TestExitCode(t *testing.T) {
 
 func TestMemoryLimit(t *testing.T) {
 	cfg := setup(t)
-	if _, ok := newLimiter("tlock-test", "", 1).(noLimit); ok {
-		t.Skip("no memory limiter on this machine")
+	if _, why := newLimiter("tlock-test", "", 1); why != "" {
+		t.Skip("no memory limiter: " + why)
 	}
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not found")

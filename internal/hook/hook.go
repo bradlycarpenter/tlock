@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -30,7 +32,18 @@ type output struct {
 	HookSpecificOutput specific `json:"hookSpecificOutput"`
 }
 
-var alreadyWrapped = regexp.MustCompile(`(^|[\s;&|(])tlock(\s|$)`)
+var tlockRun = regexp.MustCompile(`^(\S*/)?tlock\s+run(\s|$)`)
+
+var leadingCd = regexp.MustCompile("^cd\\s+('[^']*'|\"[^\"$`\\\\]*\"|[^\\s;&|<>()$`'\"\\\\]+)\\s*&&\\s*")
+
+func alreadyWrapped(cmd string) bool {
+	for _, seg := range config.Segments(cmd) {
+		if tlockRun.MatchString(seg) {
+			return true
+		}
+	}
+	return false
+}
 
 var needsShell = regexp.MustCompile("[;&|<>()$`\\\\\"'*?~{}\\[\\]#!\n]|^\\s*\\w+=")
 
@@ -43,7 +56,7 @@ func Run(cfg *config.Config, r io.Reader, w io.Writer, errw io.Writer, deny bool
 		return 0
 	}
 	cmd, _ := in.ToolInput["command"].(string)
-	if cmd == "" || alreadyWrapped.MatchString(cmd) {
+	if cmd == "" || alreadyWrapped(cmd) {
 		return 0
 	}
 	class, ok := cfg.MatchDeep(cmd, in.Cwd)
@@ -77,7 +90,7 @@ func Run(cfg *config.Config, r io.Reader, w io.Writer, errw io.Writer, deny bool
 		updated[k] = v
 	}
 	updated["command"] = wrapped
-	ctx := fmt.Sprintf("tlock: this command was wrapped in `tlock run` (class %s) so it queues behind other test runs and is OOM-killed alone if it exceeds %s. Lines prefixed `tlock:` report queueing, the exit code and peak memory.",
+	ctx := fmt.Sprintf("tlock: this command was wrapped in `tlock run` (class %s) so it queues behind other test runs and is OOM-killed alone if it exceeds %s. Lines prefixed `tlock:` report queueing, the exit code and peak memory. The wrapped part runs in a fresh shell, so `cd` or `export` inside it does not carry over to later commands, and shell functions and aliases are not available there.",
 		class, config.FormatBytes(int64(cfg.Classes[class].Memory)))
 	if busy {
 		updated["run_in_background"] = true
@@ -97,12 +110,30 @@ func Run(cfg *config.Config, r io.Reader, w io.Writer, errw io.Writer, deny bool
 }
 
 func Wrap(cmd, agent, class string) string {
-	prefix := "tlock run --class " + quote(class) + " --agent " + quote(agent) + " -- "
-	trimmed := strings.TrimSpace(cmd)
-	if !needsShell.MatchString(trimmed) {
-		return prefix + trimmed
+	rest := strings.TrimSpace(cmd)
+	var cds string
+	for {
+		m := leadingCd.FindString(rest)
+		if m == "" {
+			break
+		}
+		cds += strings.TrimSpace(m) + " "
+		rest = rest[len(m):]
 	}
-	return prefix + "bash -c " + quote(trimmed)
+	prefix := cds + "tlock run --class " + quote(class) + " --agent " + quote(agent) + " -- "
+	if !needsShell.MatchString(rest) {
+		return prefix + rest
+	}
+	return prefix + Shell() + " -c " + quote(rest)
+}
+
+func Shell() string {
+	switch filepath.Base(os.Getenv("SHELL")) {
+	case "zsh":
+		return "zsh"
+	default:
+		return "bash"
+	}
 }
 
 func quote(s string) string {

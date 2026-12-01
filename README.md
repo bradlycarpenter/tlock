@@ -51,7 +51,8 @@ tlock version
     allocation can overshoot between checks, and processes that daemonize away from the tree
     aren't counted. Compressed memory isn't counted either, so set classes a bit lower than on
     Linux.
-- No daemon. Tickets are flock'ed files in `$XDG_RUNTIME_DIR/tlock` (override with `TLOCK_DIR`).
+- No daemon. Tickets are flock'ed files in `$XDG_RUNTIME_DIR/tlock`, or in the user cache
+  directory (`~/Library/Caches/tlock/queue` on macOS) when that's unset. Override with `TLOCK_DIR`.
   The kernel drops the lock when the owner dies, so there are no stale locks. On Linux, killing
   tlock kills its command; on macOS a command whose tlock was SIGKILLed keeps running and keeps
   its slot until it exits.
@@ -100,7 +101,10 @@ Use the full path to `tlock` if it isn't on the `PATH` Claude Code sees.
 
 The hook rewrites Bash commands that match a rule to `tlock run -- …`, moves them to the background
 when the queue is busy (Claude is notified on exit), and raises the foreground timeout to 10
-minutes. It makes no permission decision, so the normal permission flow applies to the rewritten
+minutes. Leading `cd dir &&` steps stay outside the wrapper so the directory change sticks; the
+rest runs in a fresh `bash -c` (or `zsh -c` when `$SHELL` is zsh), so shell functions and aliases
+aren't available inside it. A config error never blocks commands: the hook lets them through
+unwrapped and prints the error. It makes no permission decision, so the normal permission flow applies to the rewritten
 command. If your Claude Code version ignores the rewrite, use `tlock hook --deny`, which blocks the
 call and tells Claude the exact `tlock run` command to use.
 

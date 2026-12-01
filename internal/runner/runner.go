@@ -17,6 +17,7 @@ import (
 	"github.com/bradlycarpenter/tlock/internal/config"
 	"github.com/bradlycarpenter/tlock/internal/queue"
 	"github.com/fsnotify/fsnotify"
+	"golang.org/x/sys/unix"
 )
 
 const heldEnv = "TLOCK_HELD"
@@ -72,11 +73,14 @@ func Run(cfg *config.Config, o Options) (int, error) {
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 
-	waited, err := wait(cfg, held, o, sigs)
+	waited, sig, err := wait(cfg, held, o, sigs)
 	if err != nil {
 		return 3, err
 	}
-	if waited < 0 {
+	if sig != nil {
+		if s, ok := sig.(syscall.Signal); ok {
+			return 128 + int(s), nil
+		}
 		return 128 + int(syscall.SIGTERM), nil
 	}
 
@@ -97,7 +101,7 @@ func execDirect(args []string) (int, error) {
 	return 126, syscall.Exec(path, args, os.Environ())
 }
 
-func wait(cfg *config.Config, held *queue.Held, o Options, sigs chan os.Signal) (time.Duration, error) {
+func wait(cfg *config.Config, held *queue.Held, o Options, sigs chan os.Signal) (time.Duration, os.Signal, error) {
 	start := time.Now()
 	watcher, err := fsnotify.NewWatcher()
 	if err == nil {
@@ -120,14 +124,14 @@ func wait(cfg *config.Config, held *queue.Held, o Options, sigs chan os.Signal) 
 	for {
 		tickets, err := queue.List()
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		ok, ahead := queue.Admitted(tickets, held.Ticket.Seq, int64(cfg.Budget))
 		if ok {
-			return time.Since(start), nil
+			return time.Since(start), nil, nil
 		}
 		if o.NoWait {
-			return 0, fmt.Errorf("busy: %s", describe(ahead))
+			return 0, nil, fmt.Errorf("busy: %s", describe(ahead))
 		}
 		if k := aheadKey(ahead); k != lastAhead {
 			logf(o.Log, "queued #%d class=%s position=%d waiting for: %s", held.Ticket.Seq, held.Ticket.Class, len(ahead)+1, describe(ahead))
@@ -137,10 +141,10 @@ func wait(cfg *config.Config, held *queue.Held, o Options, sigs chan os.Signal) 
 		case <-events:
 		case <-tick.C:
 		case <-deadline:
-			return 0, fmt.Errorf("gave up after %s waiting for: %s", o.MaxWait, describe(ahead))
+			return 0, nil, fmt.Errorf("gave up after %s waiting for: %s", o.MaxWait, describe(ahead))
 		case s := <-sigs:
 			logf(o.Log, "left queue on %s", s)
-			return -1, nil
+			return 0, s, nil
 		}
 	}
 }
@@ -168,7 +172,11 @@ func describe(ts []queue.Ticket) string {
 func execute(cfg *config.Config, held *queue.Held, class string, mem int64, o Options, sigs chan os.Signal) (int, error) {
 	var lim limiter = noLimit{}
 	if cfg.Cgroup && mem > 0 {
-		lim = newLimiter(fmt.Sprintf("tlock-%d-%d", held.Ticket.Seq, os.Getpid()), held.Ticket.Command, mem)
+		var why string
+		lim, why = newLimiter(fmt.Sprintf("tlock-%d-%d", held.Ticket.Seq, os.Getpid()), held.Ticket.Command, mem)
+		if why != "" {
+			logf(o.Log, "no memory limit for this run: %s", why)
+		}
 	}
 	args := lim.wrap(o.Args)
 
@@ -205,7 +213,9 @@ loop:
 		case werr = <-done:
 			break loop
 		case s := <-sigs:
-			_ = cmd.Process.Signal(s)
+			if !fromTerminal(s) {
+				_ = cmd.Process.Signal(s)
+			}
 		}
 	}
 	cancel()
@@ -213,7 +223,7 @@ loop:
 	elapsed := round(time.Since(started))
 
 	code := exitCode(cmd, werr)
-	oom, oomPeak := lim.finish()
+	oom, oomPeak := lim.finish(code == 128+int(syscall.SIGKILL))
 	if oom {
 		pk := mem
 		if oomPeak > 0 {
@@ -238,7 +248,7 @@ type limiter interface {
 	wrap(args []string) []string
 	started(ctx context.Context, pid int) string
 	track(ctx context.Context) int64
-	finish() (oom bool, peak int64)
+	finish(killed bool) (oom bool, peak int64)
 }
 
 type noLimit struct{}
@@ -246,7 +256,20 @@ type noLimit struct{}
 func (noLimit) wrap(args []string) []string         { return args }
 func (noLimit) started(context.Context, int) string { return "" }
 func (noLimit) track(context.Context) int64         { return 0 }
-func (noLimit) finish() (bool, int64)               { return false, 0 }
+func (noLimit) finish(bool) (bool, int64)           { return false, 0 }
+
+func fromTerminal(s os.Signal) bool {
+	if s != syscall.SIGINT && s != syscall.SIGHUP {
+		return false
+	}
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		return false
+	}
+	defer tty.Close()
+	fg, err := unix.IoctlGetInt(int(tty.Fd()), unix.TIOCGPGRP)
+	return err == nil && fg == unix.Getpgrp()
+}
 
 func exitCode(cmd *exec.Cmd, err error) int {
 	if cmd.ProcessState == nil {

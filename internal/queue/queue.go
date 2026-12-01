@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -39,11 +40,36 @@ func Dir() string {
 	if d := os.Getenv("TLOCK_DIR"); d != "" {
 		return d
 	}
-	run := os.Getenv("XDG_RUNTIME_DIR")
-	if run == "" {
-		run = filepath.Join(os.TempDir(), fmt.Sprintf("tlock-%d", os.Getuid()))
+	if run := os.Getenv("XDG_RUNTIME_DIR"); run != "" {
+		return filepath.Join(run, "tlock")
 	}
-	return filepath.Join(run, "tlock")
+	if cache, err := os.UserCacheDir(); err == nil {
+		return filepath.Join(cache, "tlock", "queue")
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("tlock-%d", os.Getuid()))
+}
+
+func EnsureDir() (string, error) {
+	dir := Dir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	switch {
+	case !fi.IsDir():
+		return "", fmt.Errorf("%s is not a directory", dir)
+	case ok && int(st.Uid) != os.Getuid():
+		return "", fmt.Errorf("%s is owned by uid %d, not you", dir, st.Uid)
+	case fi.Mode().Perm()&0o077 != 0:
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 type Held struct {
@@ -55,8 +81,8 @@ type Held struct {
 func (h *Held) File() *os.File { return h.file }
 
 func Enqueue(t Ticket) (*Held, error) {
-	dir := Dir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := EnsureDir()
+	if err != nil {
 		return nil, err
 	}
 	seqf, err := os.OpenFile(filepath.Join(dir, ".seq"), os.O_RDWR|os.O_CREATE, 0o600)
@@ -73,7 +99,8 @@ func Enqueue(t Ticket) (*Held, error) {
 	t.Seq = last + 1
 
 	tmp := filepath.Join(dir, fmt.Sprintf(".tmp-%d", os.Getpid()))
-	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
 	}

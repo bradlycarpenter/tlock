@@ -24,12 +24,19 @@ type scope struct {
 	cg         string
 }
 
-func newLimiter(unit, command string, mem int64) limiter {
-	_, err := exec.LookPath("systemd-run")
-	if err != nil || os.Getenv("XDG_RUNTIME_DIR") == "" {
-		return noLimit{}
+func newLimiter(unit, command string, mem int64) (limiter, string) {
+	if _, err := exec.LookPath("systemd-run"); err != nil {
+		return noLimit{}, "systemd-run not found"
 	}
-	return &scope{unit: unit, desc: command, mem: mem}
+	if os.Getenv("XDG_RUNTIME_DIR") == "" {
+		return noLimit{}, "no systemd user session (XDG_RUNTIME_DIR is unset)"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(ctx, "systemctl", "--user", "show", "-p", "Version", "--value").Run(); err != nil {
+		return noLimit{}, "can't reach the systemd user manager"
+	}
+	return &scope{unit: unit, desc: command, mem: mem}, ""
 }
 
 func (s *scope) wrap(args []string) []string {
@@ -83,13 +90,41 @@ func (s *scope) track(ctx context.Context) int64 {
 	}
 }
 
-func (s *scope) finish() (bool, int64) {
+func (s *scope) finish(killed bool) (bool, int64) {
 	defer exec.Command("systemctl", "--user", "reset-failed", s.unit+".scope").Run()
-	if s.show("Result") != "oom-kill" {
+	if !killed {
 		return false, 0
 	}
-	v, _ := strconv.ParseInt(s.show("MemoryPeak"), 10, 64)
-	return true, v
+	if s.cg != "" && oomKills(filepath.Join(s.cg, "memory.events")) > 0 {
+		v, _ := strconv.ParseInt(s.show("MemoryPeak"), 10, 64)
+		return true, v
+	}
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		switch s.show("Result") {
+		case "oom-kill":
+			v, _ := strconv.ParseInt(s.show("MemoryPeak"), 10, 64)
+			return true, v
+		case "", "success":
+			continue
+		default:
+			return false, 0
+		}
+	}
+	return false, 0
+}
+
+func oomKills(p string) int64 {
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(line, "oom_kill "); ok {
+			n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			return n
+		}
+	}
+	return 0
 }
 
 func (s *scope) show(prop string) string {

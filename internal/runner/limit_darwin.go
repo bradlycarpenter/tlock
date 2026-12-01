@@ -23,7 +23,7 @@ type watchdog struct {
 
 const pollEvery = 250 * time.Millisecond
 
-func newLimiter(_, _ string, mem int64) limiter { return &watchdog{mem: mem} }
+func newLimiter(_, _ string, mem int64) (limiter, string) { return &watchdog{mem: mem}, "" }
 
 func (w *watchdog) wrap(args []string) []string { return args }
 
@@ -54,7 +54,7 @@ func (w *watchdog) track(ctx context.Context) int64 {
 	}
 }
 
-func (w *watchdog) finish() (bool, int64) { return w.oom.Load(), w.peak.Load() }
+func (w *watchdog) finish(bool) (bool, int64) { return w.oom.Load(), w.peak.Load() }
 
 func CurrentMemory(t queue.Ticket) int64 {
 	if !t.Running() {
