@@ -13,9 +13,9 @@ tlock: done #42 exit=0 in 2m3s peak=5.1G
 
 ## Requirements
 
-- Linux. tlock uses `flock(2)` and `PR_SET_PDEATHSIG`, so it doesn't build on macOS or Windows.
-- Optional but recommended: systemd with a user session and cgroup v2, for per-run memory limits.
-  Without `systemd-run --user` runs are still queued, just not capped.
+- Linux or macOS. Windows isn't supported.
+- Linux: systemd with a user session and cgroup v2 for the per-run memory cap. Without
+  `systemd-run --user`, runs are still queued, just not capped.
 - Go 1.27+ to build.
 
 ## Install
@@ -42,11 +42,19 @@ tlock version
   waiting big one. A class larger than the budget runs alone.
 - Without `--class`, the class comes from the first matching `[[rule]]`, looking one level into
   shell scripts the command runs; otherwise `default_class`.
-- Runs execute in a systemd user scope with `MemoryMax` = class memory, `MemorySwapMax=0`,
-  `OOMPolicy=kill`. Exceeding it kills only that run; tlock reports `OOM-KILLED` and exits 137.
+- Each run is capped at its class's memory (`cgroup = false` turns this off). Exceeding it kills
+  only that run; tlock reports `OOM-KILLED` and exits 137.
+  - Linux: the run executes in a systemd user scope with `MemoryMax` = class memory,
+    `MemorySwapMax=0`, `OOMPolicy=kill`. The kernel enforces it.
+  - macOS has no enforced per-process limit, so a watchdog sums the resident memory of the run's
+    process tree every 250ms and SIGKILLs the tree once it's over. It's a soft cap: a fast
+    allocation can overshoot between checks, and processes that daemonize away from the tree
+    aren't counted. Compressed memory isn't counted either, so set classes a bit lower than on
+    Linux.
 - No daemon. Tickets are flock'ed files in `$XDG_RUNTIME_DIR/tlock` (override with `TLOCK_DIR`).
-  The kernel drops the lock when the owner dies, so there are no stale locks. Killing tlock
-  kills its command.
+  The kernel drops the lock when the owner dies, so there are no stale locks. On Linux, killing
+  tlock kills its command; on macOS a command whose tlock was SIGKILLed keeps running and keeps
+  its slot until it exits.
 - Nested `tlock run` (e.g. a test script that calls tlock) runs straight through.
 - Output: `tlock:` lines on stderr (`queued`, `acquired`, `done exit=N peak=…`). The exit code is
   the command's; 3 means tlock itself gave up (`--no-wait`, `--max-wait`).

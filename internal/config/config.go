@@ -50,8 +50,9 @@ budget = "12G"
 
 default_class = "unit"
 
-# Run each command in its own systemd scope with MemoryMax set to its class's
-# memory, so a runaway run is OOM-killed instead of the whole session.
+# Cap each run at its class's memory, so a runaway run is killed instead of
+# the whole session. Linux: a systemd scope with MemoryMax. macOS: a watchdog
+# that kills the run's process tree once it goes over.
 cgroup = true
 
 [class.unit]

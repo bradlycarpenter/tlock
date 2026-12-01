@@ -115,9 +115,7 @@ func entries(cfg *config.Config) ([]statusEntry, error) {
 		if t.Running() {
 			a := t.Acquired
 			e.Acquired = &a
-			if t.Cgroup != "" {
-				e.Memory = readInt(t.Cgroup + "/memory.current")
-			}
+			e.Memory = runner.CurrentMemory(t)
 		}
 		out[i] = e
 	}
@@ -204,16 +202,6 @@ func cmdWatch(cfg *config.Config) int {
 		case <-tick.C:
 		}
 	}
-}
-
-func readInt(p string) int64 {
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return 0
-	}
-	var v int64
-	fmt.Sscan(strings.TrimSpace(string(data)), &v)
-	return v
 }
 
 func dash(s string) string {

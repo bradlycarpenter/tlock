@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -169,20 +168,11 @@ func describe(ts []queue.Ticket) string {
 }
 
 func execute(cfg *config.Config, held *queue.Held, class string, mem int64, o Options, sigs chan os.Signal) (int, error) {
-	unit := fmt.Sprintf("tlock-%d-%d", held.Ticket.Seq, os.Getpid())
-	args := o.Args
-	useScope := cfg.Cgroup && mem > 0 && haveSystemdRun()
-	if useScope {
-		args = append([]string{
-			"systemd-run", "--user", "--scope", "--quiet",
-			"--unit=" + unit,
-			"--description=tlock: " + short(held.Ticket.Command, 100),
-			"-p", "MemoryMax=" + strconv.FormatInt(mem, 10),
-			"-p", "MemorySwapMax=0",
-			"-p", "OOMPolicy=kill",
-			"--",
-		}, args...)
+	var lim limiter = noLimit{}
+	if cfg.Cgroup && mem > 0 {
+		lim = newLimiter(fmt.Sprintf("tlock-%d-%d", held.Ticket.Seq, os.Getpid()), held.Ticket.Command, mem)
 	}
+	args := lim.wrap(o.Args)
 
 	// Pdeathsig fires when the forking OS thread exits, not the process, so
 	// this goroutine must stay on one thread until the child is gone.
@@ -195,7 +185,7 @@ func execute(cfg *config.Config, held *queue.Held, class string, mem int64, o Op
 	// The child inherits the ticket's flock so the slot stays taken even if
 	// tlock itself is SIGKILLed while the command keeps running.
 	cmd.ExtraFiles = []*os.File{held.File()}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	cmd.SysProcAttr = sysProcAttr()
 
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -206,12 +196,8 @@ func execute(cfg *config.Config, held *queue.Held, class string, mem int64, o Op
 	defer cancel()
 	peak := make(chan int64, 1)
 	go func() {
-		cg := ""
-		if useScope {
-			cg = findCgroup(ctx, cmd.Process.Pid, unit)
-		}
-		_ = held.MarkAcquired(cg)
-		peak <- trackPeak(ctx, cg)
+		_ = held.MarkAcquired(lim.started(ctx, cmd.Process.Pid))
+		peak <- lim.track(ctx)
 	}()
 
 	done := make(chan error, 1)
@@ -232,21 +218,19 @@ loop:
 	elapsed := round(time.Since(started))
 
 	code := exitCode(cmd, werr)
-	oom := useScope && scopeOOMed(unit)
+	oom, oomPeak := lim.finish()
 	if oom {
 		pk := mem
-		if p := failedPeak(unit); p > 0 {
-			pk = p
+		if oomPeak > 0 {
+			pk = oomPeak
 		}
 		logf(o.Log, "OOM-KILLED #%d after %s: hit the %s memory limit of class %q (peak %s). The rest of the machine is fine. Reduce parallelism (e.g. --maxWorkers=2 / --workers=1), narrow the run, or raise [class.%s] memory in %s.",
 			held.Ticket.Seq, elapsed, config.FormatBytes(mem), class, config.FormatBytes(pk), class, tilde(config.Path()))
-		resetFailed(unit)
 		if code == 0 {
 			code = 137
 		}
 		return code, nil
 	}
-	resetFailed(unit)
 	msg := fmt.Sprintf("done #%d exit=%d in %s", held.Ticket.Seq, code, elapsed)
 	if maxMem > 0 {
 		msg += " peak=" + config.FormatBytes(maxMem)
@@ -254,6 +238,23 @@ loop:
 	logf(o.Log, "%s", msg)
 	return code, nil
 }
+
+// A limiter caps a run's memory. started returns where status can read the
+// run's memory (a cgroup path on Linux), track blocks until ctx ends and
+// returns the peak, finish reports whether the limit killed the run.
+type limiter interface {
+	wrap(args []string) []string
+	started(ctx context.Context, pid int) string
+	track(ctx context.Context) int64
+	finish() (oom bool, peak int64)
+}
+
+type noLimit struct{}
+
+func (noLimit) wrap(args []string) []string         { return args }
+func (noLimit) started(context.Context, int) string { return "" }
+func (noLimit) track(context.Context) int64         { return 0 }
+func (noLimit) finish() (bool, int64)               { return false, 0 }
 
 func exitCode(cmd *exec.Cmd, err error) int {
 	if cmd.ProcessState == nil {
@@ -263,79 +264,6 @@ func exitCode(cmd *exec.Cmd, err error) int {
 		return 128 + int(ws.Signal())
 	}
 	return cmd.ProcessState.ExitCode()
-}
-
-func haveSystemdRun() bool {
-	_, err := exec.LookPath("systemd-run")
-	return err == nil && os.Getenv("XDG_RUNTIME_DIR") != ""
-}
-
-// systemd-run moves itself into the scope before exec'ing the command, so
-// the child's cgroup flips to the unit shortly after start.
-func findCgroup(ctx context.Context, pid int, unit string) string {
-	for i := 0; i < 50; i++ {
-		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
-		if err != nil {
-			return ""
-		}
-		line := strings.TrimSpace(string(data))
-		if idx := strings.Index(line, "::"); idx >= 0 && strings.Contains(line, unit) {
-			return filepath.Join("/sys/fs/cgroup", line[idx+2:])
-		}
-		select {
-		case <-ctx.Done():
-			return ""
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
-	return ""
-}
-
-func trackPeak(ctx context.Context, cg string) int64 {
-	if cg == "" {
-		return 0
-	}
-	var peak int64
-	t := time.NewTicker(500 * time.Millisecond)
-	defer t.Stop()
-	for {
-		if v := readInt(filepath.Join(cg, "memory.peak")); v > peak {
-			peak = v
-		}
-		select {
-		case <-ctx.Done():
-			return peak
-		case <-t.C:
-		}
-	}
-}
-
-func readInt(p string) int64 {
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return 0
-	}
-	v, _ := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	return v
-}
-
-func systemctlShow(unit, prop string) string {
-	out, err := exec.Command("systemctl", "--user", "show", unit+".scope", "-p", prop, "--value").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func scopeOOMed(unit string) bool { return systemctlShow(unit, "Result") == "oom-kill" }
-
-func failedPeak(unit string) int64 {
-	v, _ := strconv.ParseInt(systemctlShow(unit, "MemoryPeak"), 10, 64)
-	return v
-}
-
-func resetFailed(unit string) {
-	_ = exec.Command("systemctl", "--user", "reset-failed", unit+".scope").Run()
 }
 
 func round(d time.Duration) time.Duration {
