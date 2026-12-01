@@ -167,8 +167,6 @@ var (
 	scriptRe = regexp.MustCompile(`^(?:(?:bash|sh|zsh)\s+(?:-\S+\s+)*)?((?:\./|/|~/|\.\./)?[\w./~-]+\.(?:sh|bash))\b`)
 )
 
-// MatchDeep also looks one level into shell scripts the command runs, since
-// agents often put the real test invocation in a helper script.
 func (c *Config) MatchDeep(cmd, cwd string) (string, bool) {
 	if class, ok := c.Match(cmd); ok {
 		return class, true
@@ -215,8 +213,6 @@ func Segments(cmd string) []string {
 	return out
 }
 
-// Reservation is what a run of class counts against the budget; a class
-// larger than the budget runs alone rather than never.
 func (c *Config) Reservation(class string) int64 {
 	m := int64(c.Classes[class].Memory)
 	if m <= 0 || m > int64(c.Budget) {

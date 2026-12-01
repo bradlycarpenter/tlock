@@ -44,8 +44,6 @@ func (s *scope) wrap(args []string) []string {
 	}, args...)
 }
 
-// systemd-run moves itself into the scope before exec'ing the command, so
-// the child's cgroup flips to the unit shortly after start.
 func (s *scope) started(ctx context.Context, pid int) string {
 	for i := 0; i < 50; i++ {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))

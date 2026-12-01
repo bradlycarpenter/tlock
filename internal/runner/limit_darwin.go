@@ -14,9 +14,6 @@ import (
 
 func sysProcAttr() *syscall.SysProcAttr { return nil }
 
-// macOS has no enforced per-process memory limit, so a watchdog polls the
-// run's process tree and kills it once it goes over. Allocation faster than
-// the poll interval can overshoot before the kill lands.
 type watchdog struct {
 	mem  int64
 	pid  int
@@ -67,8 +64,6 @@ func CurrentMemory(t queue.Ticket) int64 {
 	return rss
 }
 
-// tree returns the resident memory of root and its descendants, and their
-// pids. Processes that daemonize away from root are not counted.
 func tree(root int) (int64, []int) {
 	if root <= 0 {
 		return 0, nil

@@ -15,11 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A ticket is a file named <seq>.json, flock'ed by its owner for as long as
-// the owner (or the command it runs, which inherits the fd) is alive. Order
-// comes from seq, which is handed out under a lock on .seq, so every process
-// computes the same admission decision from the directory contents alone.
-
 type Ticket struct {
 	Seq      int64     `json:"seq"`
 	PID      int       `json:"pid"`
@@ -77,8 +72,6 @@ func Enqueue(t Ticket) (*Held, error) {
 	last, _ := strconv.ParseInt(strings.TrimSpace(string(buf[:n])), 10, 64)
 	t.Seq = last + 1
 
-	// Lock before the rename: a ticket must never be visible unlocked, or a
-	// concurrent liveness check would reap it as dead.
 	tmp := filepath.Join(dir, fmt.Sprintf(".tmp-%d", os.Getpid()))
 	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -134,7 +127,6 @@ func (h *Held) Release() {
 	h.file.Close()
 }
 
-// List returns live tickets in queue order and reaps dead ones.
 func List() ([]Ticket, error) {
 	dir := Dir()
 	entries, err := os.ReadDir(dir)
@@ -194,9 +186,6 @@ func read(dir string, seq int64) (Ticket, bool, error) {
 	return t, true, nil
 }
 
-// Admitted reports whether seq may start: the reservations of every live
-// ticket ahead of it, running or waiting, plus its own fit in the budget.
-// Waiting tickets count so a small run never overtakes a big one forever.
 func Admitted(tickets []Ticket, seq int64, budget int64) (bool, []Ticket) {
 	var used int64
 	var ahead []Ticket

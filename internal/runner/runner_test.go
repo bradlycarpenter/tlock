@@ -11,7 +11,7 @@ import (
 
 func setup(t *testing.T) *config.Config {
 	t.Helper()
-	// Under a tlock-wrapped go test this is set, and Run would exec over the test binary.
+
 	t.Setenv(heldEnv, "")
 	t.Setenv("TLOCK_DIR", t.TempDir())
 	cfg, err := config.Load()

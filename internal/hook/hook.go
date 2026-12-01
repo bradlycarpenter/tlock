@@ -1,5 +1,3 @@
-// Package hook implements a Claude Code PreToolUse hook that routes test and
-// type-check Bash commands through tlock.
 package hook
 
 import (
@@ -36,8 +34,6 @@ var alreadyWrapped = regexp.MustCompile(`(^|[\s;&|(])tlock(\s|$)`)
 
 var needsShell = regexp.MustCompile("[;&|<>()$`\\\\\"'*?~{}\\[\\]#!\n]|^\\s*\\w+=")
 
-// Deny mode exists for Claude Code versions that ignore updatedInput when no
-// permissionDecision is given.
 func Run(cfg *config.Config, r io.Reader, w io.Writer, errw io.Writer, deny bool) int {
 	var in input
 	if err := json.NewDecoder(r).Decode(&in); err != nil {

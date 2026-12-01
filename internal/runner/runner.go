@@ -97,7 +97,6 @@ func execDirect(args []string) (int, error) {
 	return 126, syscall.Exec(path, args, os.Environ())
 }
 
-// A negative duration means the wait was interrupted by a signal.
 func wait(cfg *config.Config, held *queue.Held, o Options, sigs chan os.Signal) (time.Duration, error) {
 	start := time.Now()
 	watcher, err := fsnotify.NewWatcher()
@@ -109,8 +108,7 @@ func wait(cfg *config.Config, held *queue.Held, o Options, sigs chan os.Signal) 
 	if watcher != nil {
 		events = watcher.Events
 	}
-	// Owners that die never delete their ticket, and the kernel releasing
-	// their flock makes no inotify event, so poll as well.
+
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var deadline <-chan time.Time
@@ -174,16 +172,13 @@ func execute(cfg *config.Config, held *queue.Held, class string, mem int64, o Op
 	}
 	args := lim.wrap(o.Args)
 
-	// Pdeathsig fires when the forking OS thread exits, not the process, so
-	// this goroutine must stay on one thread until the child is gone.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), heldEnv+"="+strconv.FormatInt(held.Ticket.Seq, 10))
-	// The child inherits the ticket's flock so the slot stays taken even if
-	// tlock itself is SIGKILLed while the command keeps running.
+
 	cmd.ExtraFiles = []*os.File{held.File()}
 	cmd.SysProcAttr = sysProcAttr()
 
@@ -239,9 +234,6 @@ loop:
 	return code, nil
 }
 
-// A limiter caps a run's memory. started returns where status can read the
-// run's memory (a cgroup path on Linux), track blocks until ctx ends and
-// returns the peak, finish reports whether the limit killed the run.
 type limiter interface {
 	wrap(args []string) []string
 	started(ctx context.Context, pid int) string
