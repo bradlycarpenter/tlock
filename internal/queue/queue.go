@@ -40,13 +40,28 @@ func Dir() string {
 	if d := os.Getenv("TLOCK_DIR"); d != "" {
 		return d
 	}
-	if run := os.Getenv("XDG_RUNTIME_DIR"); run != "" {
+	if run := RuntimeDir(); run != "" {
 		return filepath.Join(run, "tlock")
 	}
 	if cache, err := os.UserCacheDir(); err == nil {
 		return filepath.Join(cache, "tlock", "queue")
 	}
 	return filepath.Join(os.TempDir(), fmt.Sprintf("tlock-%d", os.Getuid()))
+}
+
+func RuntimeDir() string {
+	if run := os.Getenv("XDG_RUNTIME_DIR"); run != "" {
+		return run
+	}
+	run := fmt.Sprintf("/run/user/%d", os.Getuid())
+	fi, err := os.Stat(run)
+	if err != nil || !fi.IsDir() {
+		return ""
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		return ""
+	}
+	return run
 }
 
 func EnsureDir() (string, error) {

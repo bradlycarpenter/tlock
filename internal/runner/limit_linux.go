@@ -29,7 +29,11 @@ func newLimiter(unit, command string, mem int64) (limiter, string) {
 		return noLimit{}, "systemd-run not found"
 	}
 	if os.Getenv("XDG_RUNTIME_DIR") == "" {
-		return noLimit{}, "no systemd user session (XDG_RUNTIME_DIR is unset)"
+		run := queue.RuntimeDir()
+		if run == "" {
+			return noLimit{}, "no systemd user session (no XDG_RUNTIME_DIR or /run/user/<uid>)"
+		}
+		os.Setenv("XDG_RUNTIME_DIR", run)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
