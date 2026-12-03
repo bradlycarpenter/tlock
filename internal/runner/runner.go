@@ -16,7 +16,6 @@ import (
 
 	"github.com/bradlycarpenter/tlock/internal/config"
 	"github.com/bradlycarpenter/tlock/internal/queue"
-	"github.com/fsnotify/fsnotify"
 	"golang.org/x/sys/unix"
 )
 
@@ -103,17 +102,8 @@ func execDirect(args []string) (int, error) {
 
 func wait(cfg *config.Config, held *queue.Held, o Options, sigs chan os.Signal) (time.Duration, os.Signal, error) {
 	start := time.Now()
-	watcher, err := fsnotify.NewWatcher()
-	if err == nil {
-		defer watcher.Close()
-		_ = watcher.Add(queue.Dir())
-	}
-	var events chan fsnotify.Event
-	if watcher != nil {
-		events = watcher.Events
-	}
 
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	var deadline <-chan time.Time
 	if o.MaxWait > 0 {
@@ -138,7 +128,6 @@ func wait(cfg *config.Config, held *queue.Held, o Options, sigs chan os.Signal) 
 			lastAhead = k
 		}
 		select {
-		case <-events:
 		case <-tick.C:
 		case <-deadline:
 			return 0, nil, fmt.Errorf("gave up after %s waiting for: %s", o.MaxWait, describe(ahead))

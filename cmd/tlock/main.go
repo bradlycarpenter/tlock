@@ -14,7 +14,6 @@ import (
 	"github.com/bradlycarpenter/tlock/internal/hook"
 	"github.com/bradlycarpenter/tlock/internal/queue"
 	"github.com/bradlycarpenter/tlock/internal/runner"
-	"github.com/fsnotify/fsnotify"
 )
 
 const usage = `tlock: a memory-budgeted queue for test runs
@@ -186,18 +185,6 @@ func render(cfg *config.Config, es []statusEntry) string {
 }
 
 func cmdWatch(cfg *config.Config) int {
-	_, _ = queue.EnsureDir()
-	w, err := fsnotify.NewWatcher()
-	if err == nil {
-		defer w.Close()
-		_ = w.Add(queue.Dir())
-	}
-	var events chan fsnotify.Event
-	if w != nil {
-		events = w.Events
-	}
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	for {
 		es, err := entries(cfg)
 		if err != nil {
@@ -205,11 +192,7 @@ func cmdWatch(cfg *config.Config) int {
 			return 1
 		}
 		fmt.Print("\033[H\033[2J" + time.Now().Format("15:04:05") + "  " + render(cfg, es))
-		select {
-		case <-events:
-			time.Sleep(50 * time.Millisecond)
-		case <-tick.C:
-		}
+		time.Sleep(time.Second)
 	}
 }
 
